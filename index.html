@@ -8878,7 +8878,7 @@ body.app-booting #appView{
           <input id="studentEditNoInput" class="std" type="number" min="1" placeholder="เช่น 15">
         </div>
         <div class="field">
-          <span class="label-in-form">สถานะ</span>
+          <span class="label-in-form">สถานะบัญชี</span>
           <select id="studentEditActiveInput" class="std">
             <option value="true">ใช้งาน</option>
             <option value="false">ปิดใช้งาน</option>
@@ -8898,6 +8898,50 @@ body.app-booting #appView{
         <div class="field">
           <span class="label-in-form">หมายเหตุ</span>
           <div class="readonly-box">การแก้ไขจากตารางจะบันทึกทันทีโดยไม่ต้องเลื่อนขึ้นไปฟอร์มด้านบน</div>
+        </div>
+      </div>
+
+      <!-- STEP 10: Student status management -->
+      <div class="student-summary-box" id="studentEditStatusPanel">
+        <div style="font-size:18px;font-weight:700;margin-bottom:10px;">จัดการสถานภาพนักเรียน</div>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+          <div>สถานภาพปัจจุบัน: <span id="studentEditStatusBadge" class="badge">-</span></div>
+          <div id="studentEditResignedInfo" class="hidden">วันที่ลาออก: <strong id="studentEditResignedDate">-</strong> <span class="small" id="studentEditResignedTerm"></span></div>
+        </div>
+        <div class="actions" id="studentStatusActionButtons">
+          <button id="studentEditReinstateBtn" class="btn-success hidden" type="button">กลับเข้าเรียน</button>
+          <button id="studentEditCorrectDateBtn" class="btn-warning hidden" type="button">แก้ไขวันที่ลาออก</button>
+          <button id="studentEditHistoryBtn" class="btn-secondary" type="button" aria-expanded="false">ประวัติการเปลี่ยนสถานภาพ</button>
+        </div>
+        <div id="studentStatusActionPanel" class="preview-box hidden" style="margin-top:12px;">
+          <div id="studentStatusActionTitle" style="font-size:17px;font-weight:700;margin-bottom:10px;"></div>
+          <p class="small">บันทึกสถานภาพแยกจากการแก้ไขข้อมูลทั่วไป ข้อมูลทั่วไปที่ยังไม่ได้บันทึกจะไม่ถูกนำไปใช้</p>
+          <div class="field">
+            <label for="studentStatusActionDate" id="studentStatusActionDateLabel">วันที่มีผล *</label>
+            <input id="studentStatusActionDate" class="std" type="date" required>
+            <div id="studentStatusActionTerm" class="small" style="margin-top:4px;color:var(--primary);"></div>
+          </div>
+          <div id="studentStatusReinstateFields" class="hidden">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              <div class="field"><label for="studentStatusReturnRoom">ห้องประจำ *</label><input id="studentStatusReturnRoom" class="std" type="text"></div>
+              <div class="field"><label for="studentStatusReturnNo">เลขที่ใหม่ *</label><input id="studentStatusReturnNo" class="std" type="number" min="1" step="1"></div>
+            </div>
+            <div class="field"><label style="display:flex;align-items:center;gap:8px;"><input id="studentStatusEnableAccount" type="checkbox" checked> เปิดใช้งานบัญชี StudentPR</label></div>
+            <div class="small" style="margin-bottom:12px;">ใช้รหัสนักเรียน ปีและระดับแรกเข้า และผลการเรียนเดิม</div>
+          </div>
+          <div class="field"><label for="studentStatusActionReason" id="studentStatusActionReasonLabel">หมายเหตุ</label><textarea id="studentStatusActionReason" class="std" rows="2" maxlength="1000"></textarea></div>
+          <div class="actions">
+            <button id="studentStatusActionConfirmBtn" type="button" class="btn-primary">ยืนยัน</button>
+            <button id="studentStatusActionCancelBtn" type="button" class="btn-secondary">ยกเลิก</button>
+          </div>
+          <div id="studentStatusActionMessage" class="status info" role="status"></div>
+        </div>
+        <div id="studentStatusHistoryPanel" class="preview-box hidden" style="margin-top:12px;">
+          <div style="font-size:17px;font-weight:700;">ประวัติการเปลี่ยนสถานภาพ</div>
+          <div id="studentStatusHistorySummary" class="small" style="margin:8px 0;"></div>
+          <div id="studentStatusHistoryMessage" class="status info" role="status"></div>
+          <div id="studentStatusHistoryRows" style="max-height:360px;overflow:auto;"></div>
+          <button id="studentStatusHistoryMoreBtn" class="btn-secondary btn-small hidden" type="button" style="margin-top:10px;">โหลดประวัติเพิ่มเติม</button>
         </div>
       </div>
 
@@ -35382,6 +35426,9 @@ if(
 }
 
 async function saveStudentEdit(){
+  if(state.studentEditSaving || state.studentStatusSaving || state.studentStatusAction) return;
+  state.studentEditSaving = true;
+  syncStudentStatusControls();
   try{
     if(!state.studentModalEditingId){
       setStatus('studentEditStatus', 'ไม่พบข้อมูลนักเรียนที่ต้องการแก้ไข', 'error');
@@ -35395,7 +35442,8 @@ async function saveStudentEdit(){
     const current_room = String(el('studentEditRoomInput').value || '').trim();
     const current_no = safeNumber(el('studentEditNoInput').value, null);
     const plain_password = String(el('studentEditPasswordInput').value || '').trim();
-    const is_active = String(el('studentEditActiveInput').value) === 'true';
+    const isResigned = state.studentEditStatusRow?.student_status === 'ลาออก';
+    const is_active = !isResigned && String(el('studentEditActiveInput').value) === 'true';
 
     if(!sid){
       setStatus('studentEditStatus', 'กรุณากรอกรหัสนักเรียน', 'error');
@@ -35431,18 +35479,21 @@ async function saveStudentEdit(){
       entry_academic_year,
       entry_level,
       current_room,
-      current_no,
+      current_no: isResigned ? 0 : current_no,
       is_active,
       plain_password: plain_password || null
     });
 
     await loadStudents();
 
-    closeStudentEditModal();
+    closeStudentEditModal(true);
     showToast('บันทึกสำเร็จ', 'แก้ไขข้อมูลนักเรียนเรียบร้อยแล้ว', 'success');
   }catch(err){
     setStatus('studentEditStatus', err.message || 'บันทึกการแก้ไขข้อมูลนักเรียนไม่สำเร็จ', 'error');
     showToast('บันทึกไม่สำเร็จ', err.message || 'เกิดข้อผิดพลาด', 'error');
+  }finally{
+    state.studentEditSaving = false;
+    syncStudentStatusControls();
   }
 }
 
@@ -36078,6 +36129,7 @@ async function saveStudent(){
   }
 
   function openStudentEditModal(row){
+    if(state.studentStatusSaving || state.studentEditSaving) return;
     state.studentModalEditingId = row.id;
     el('studentEditSummary').textContent = `${row.sid || '-'} | ${row.raw_full_name || '-'}`;
     el('studentEditSidInput').value = row.sid || '';
@@ -36089,15 +36141,209 @@ async function saveStudent(){
     el('studentEditPasswordInput').value = '';
     el('studentEditActiveInput').value = String(row.is_active !== false);
     updateStudentEditCurrentYearLabel();
+    initStudentStatusEdit(row);
     setStatus('studentEditStatus', 'พร้อมแก้ไข', 'info');
     el('studentEditModal').classList.add('show');
   }
 
-  function closeStudentEditModal(){
+  function closeStudentEditModal(force = false){
+    if(force !== true && (state.studentStatusSaving || state.studentEditSaving)) return;
+    state.studentEditStatusRow = null;
+    state.studentStatusAction = null;
+    state.studentStatusHistoryRequest = null;
     state.studentModalEditingId = null;
     el('studentEditModal').classList.remove('show');
     setStatus('studentEditStatus', '', 'info');
   }
+
+
+// STEP 10: independent status actions and student-scoped audit history.
+const studentStatusEditFields = ['studentEditSidInput','studentEditFullNameInput','studentEditEntryYearInput','studentEditEntryLevelInput','studentEditRoomInput','studentEditNoInput','studentEditActiveInput','studentEditPasswordInput'];
+const studentStatusActionFields = ['studentStatusActionDate','studentStatusReturnRoom','studentStatusReturnNo','studentStatusEnableAccount','studentStatusActionReason','studentStatusActionCancelBtn'];
+function studentStatusDateText(date){
+  if(!getStudentStatusAcademicTerm(date)) return '-';
+  return new Intl.DateTimeFormat('th-TH',{dateStyle:'long',timeZone:'Asia/Bangkok'}).format(new Date(date+'T00:00:00Z'));
+}
+function studentStatusTermText(date){
+  const p = getStudentStatusAcademicTerm(date);
+  return p ? `${p.year}/${p.term}` : '-';
+}
+function syncStudentStatusControls(){
+  const row = state.studentEditStatusRow;
+  const resigned = row?.student_status === 'ลาออก';
+  const busy = !!(state.studentStatusSaving || state.studentEditSaving);
+  const action = !!state.studentStatusAction;
+  studentStatusEditFields.forEach(id => { el(id).disabled = busy || action || (resigned && ['studentEditActiveInput','studentEditNoInput'].includes(id)); });
+  el('studentEditSaveBtn').disabled = busy || action;
+  el('studentEditCancelBtn').disabled = busy;
+  el('studentEditReinstateBtn').disabled = busy || action;
+  el('studentEditCorrectDateBtn').disabled = busy || action;
+  el('studentEditHistoryBtn').disabled = busy;
+  studentStatusActionFields.forEach(id => { el(id).disabled = busy; });
+  updateStudentStatusActionPreview();
+}
+function initStudentStatusEdit(row){
+  state.studentEditStatusRow = {...row};
+  state.studentStatusAction = null;
+  state.studentStatusHistoryRequest = null;
+  state.studentStatusHistoryOffset = 0;
+  const resigned = row.student_status === 'ลาออก';
+  const badge = el('studentEditStatusBadge');
+  badge.textContent = row.student_status || 'ไม่ทราบสถานภาพ';
+  badge.className = 'badge ' + (resigned?'red':row.student_status==='เรียนอยู่'?'green':'orange');
+  el('studentEditResignedInfo').classList.toggle('hidden', !resigned);
+  el('studentEditResignedDate').textContent = studentStatusDateText(row.resigned_date);
+  el('studentEditResignedTerm').textContent = `(${studentStatusTermText(row.resigned_date)})`;
+  el('studentEditReinstateBtn').classList.toggle('hidden', !resigned);
+  el('studentEditCorrectDateBtn').classList.toggle('hidden', !resigned);
+  if(resigned){ el('studentEditActiveInput').value = 'false'; el('studentEditNoInput').value = '0'; }
+  el('studentStatusActionPanel').classList.add('hidden');
+  el('studentStatusHistoryPanel').classList.add('hidden');
+  el('studentStatusHistoryMoreBtn').classList.add('hidden');
+  el('studentEditHistoryBtn').setAttribute('aria-expanded','false');
+  el('studentStatusHistorySummary').textContent = '';
+  el('studentStatusHistoryRows').textContent = '';
+  setStatus('studentStatusHistoryMessage','','info');
+  syncStudentStatusControls();
+}
+function openStudentStatusAction(action){
+  const row = state.studentEditStatusRow;
+  if(state.studentStatusSaving || state.studentEditSaving || row?.student_status !== 'ลาออก' || !['reinstate','correct'].includes(action)) return;
+  state.studentStatusAction = action;
+  const returning = action === 'reinstate';
+  el('studentStatusActionTitle').textContent = returning ? 'ยืนยันการกลับเข้าเรียน' : 'แก้ไขวันที่ลาออก';
+  el('studentStatusActionDateLabel').textContent = returning ? 'วันที่กลับเข้าเรียน *' : 'วันที่ลาออกใหม่ *';
+  el('studentStatusActionReasonLabel').textContent = returning ? 'หมายเหตุ (ไม่บังคับ)' : 'เหตุผลการแก้ไข *';
+  const date = el('studentStatusActionDate');
+  date.max = getTodayIsoDateLocal();
+  date.min = returning ? (row.resigned_date || '') : '';
+  date.value = returning ? date.max : (row.resigned_date || '');
+  el('studentStatusReturnRoom').value = row.current_room || '';
+  el('studentStatusReturnNo').value = '';
+  el('studentStatusEnableAccount').checked = true;
+  el('studentStatusActionReason').value = '';
+  el('studentStatusReinstateFields').classList.toggle('hidden', !returning);
+  el('studentStatusActionConfirmBtn').textContent = returning ? 'ยืนยันกลับเข้าเรียน' : 'บันทึกวันที่ลาออกใหม่';
+  el('studentStatusActionPanel').classList.remove('hidden');
+  setStatus('studentStatusActionMessage','กรุณาตรวจสอบข้อมูลก่อนยืนยัน','info');
+  syncStudentStatusControls();
+}
+function closeStudentStatusAction(){
+  if(state.studentStatusSaving) return;
+  state.studentStatusAction = null;
+  el('studentStatusActionPanel').classList.add('hidden');
+  syncStudentStatusControls();
+}
+function studentStatusActionPayload(){
+  const row = state.studentEditStatusRow;
+  const action = state.studentStatusAction;
+  if(row?.student_status !== 'ลาออก' || String(row.id) !== String(state.studentModalEditingId)) throw new Error('ไม่พบข้อมูลนักเรียนลาออก กรุณาเปิดรายการใหม่');
+  const date = el('studentStatusActionDate').value;
+  const reason = el('studentStatusActionReason').value.trim();
+  if(!getStudentStatusAcademicTerm(date) || date > getTodayIsoDateLocal()) throw new Error('กรุณาระบุวันที่ที่ถูกต้องและไม่เป็นวันในอนาคต');
+  if(action === 'correct'){
+    if(date === row.resigned_date) throw new Error('วันที่ลาออกใหม่ต้องแตกต่างจากวันที่เดิม');
+    if(!reason) throw new Error('กรุณาระบุเหตุผลในการแก้ไขวันที่ลาออก');
+    return {rpc:'admin_update_student_resigned_date_session',params:{p_student_id:row.id,p_resigned_date:date,p_reason:reason}};
+  }
+  if(action !== 'reinstate') throw new Error('ไม่พบการดำเนินการ');
+  if(!getStudentStatusAcademicTerm(row.resigned_date) || date < row.resigned_date) throw new Error('วันที่กลับเข้าเรียนต้องไม่ก่อนวันที่ลาออก');
+  const room = el('studentStatusReturnRoom').value.trim();
+  const no = Number(el('studentStatusReturnNo').value);
+  if(!room) throw new Error('กรุณาระบุห้องประจำ');
+  if(!Number.isInteger(no) || no < 1 || no > 2147483647) throw new Error('กรุณาระบุเลขที่เป็นจำนวนเต็มมากกว่า 0');
+  return {rpc:'admin_reinstate_student_session',params:{p_student_id:row.id,p_reinstate_date:date,p_current_room:room,p_current_no:no,p_enable_account:el('studentStatusEnableAccount').checked,p_reason:reason||null}};
+}
+function updateStudentStatusActionPreview(){
+  const action = state.studentStatusAction;
+  const date = el('studentStatusActionDate').value;
+  const row = state.studentEditStatusRow;
+  const period = studentStatusTermText(date);
+  const oldPeriod = studentStatusTermText(row?.resigned_date);
+  el('studentStatusActionTerm').textContent = action === 'correct' && period !== '-' && oldPeriod !== period
+    ? `ภาคเรียนเดิม ${oldPeriod} → ใหม่ ${period} (อาจมีผลต่อสถิติย้อนหลัง)` : `ปีการศึกษา / ภาคเรียน: ${period}`;
+  let valid = false;
+  if(action){ try{studentStatusActionPayload();valid=true;}catch(err){} }
+  el('studentStatusActionConfirmBtn').disabled = !valid || !!(state.studentStatusSaving || state.studentEditSaving);
+}
+async function callStudentStatusRpc(name,params){
+  const token = String(state.adminSessionToken || '').trim();
+  if(!token) throw new Error('Session หมดอายุ กรุณาเข้าสู่ระบบใหม่');
+  const {data,error} = await supabaseClient.rpc(name,{...params,p_token:token});
+  if(error) throw error;
+  const result = Array.isArray(data) ? data[0] : data;
+  if(result?.ok !== true) throw new Error(result?.message || 'ดำเนินการไม่สำเร็จ');
+  return result;
+}
+async function confirmStudentStatusAction(){
+  if(state.studentStatusSaving || state.studentEditSaving) return;
+  let payload;
+  try{payload = studentStatusActionPayload();}catch(err){setStatus('studentStatusActionMessage',err.message,'error');return;}
+  state.studentStatusSaving = true;
+  syncStudentStatusControls();
+  setStatus('studentStatusActionMessage','กำลังบันทึกสถานภาพ...','info');
+  try{
+    const result = await callStudentStatusRpc(payload.rpc,payload.params);
+    closeStudentEditModal(true);
+    // RPC สำเร็จแล้ว ไม่แสดงว่าเขียนล้มเหลวเพียงเพราะโหลดตารางไม่สำเร็จ
+    try{
+      await loadStudents();
+      showToast('บันทึกสำเร็จ',result.message || 'บันทึกสถานภาพเรียบร้อยแล้ว','success');
+    }catch(err){
+      showToast('บันทึกสำเร็จ แต่โหลดรายการไม่สำเร็จ','ข้อมูลถูกบันทึกแล้ว กรุณาโหลดรายชื่อใหม่ ไม่ต้องยืนยันซ้ำ','warning');
+    }
+  }catch(err){
+    setStatus('studentStatusActionMessage',err.message || 'บันทึกไม่สำเร็จ','error');
+    showToast('บันทึกไม่สำเร็จ',err.message || 'เกิดข้อผิดพลาด','error');
+  }finally{
+    state.studentStatusSaving = false;
+    syncStudentStatusControls();
+  }
+}
+function renderStudentStatusHistoryRow(h){
+  const old = h.old_data || {};
+  const next = h.new_data || {};
+  const e = escapeHtml;
+  const dateChange = h.action === 'CORRECT_RESIGN_DATE' ? `<div>วันที่เดิม: ${e(studentStatusDateText(old.resigned_date))} → วันที่ใหม่: ${e(studentStatusDateText(next.resigned_date))}</div>` : '';
+  const statusChange = old.student_status ? `${old.student_status} → ${next.student_status || '-'}` : (next.student_status || '-');
+  const actor = h.performed_by_code || (h.action==='MIGRATE_RESIGN'?'ข้อมูลระบบเดิม (ไม่ทราบผู้ดำเนินการ)':'-');
+  const performed = h.performed_at ? new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Bangkok'}).format(new Date(h.performed_at)) : '-';
+  return `<div style="padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;"><strong>${e(h.action_label || h.action || '-')}</strong><div class="small">วันที่มีผล: ${e(studentStatusDateText(h.effective_date))} (${e(studentStatusTermText(h.effective_date))})</div><div>${e(statusChange)}</div>${dateChange}<div class="small">บัญชี: ${e(next.is_active===true?'ใช้งาน':next.is_active===false?'ปิดใช้งาน':'-')} · ห้อง ${e(next.current_room ?? '-')} · เลขที่ ${e(next.current_no ?? '-')}</div>${h.reason?`<div class="small" style="white-space:pre-wrap;">หมายเหตุ: ${e(h.reason)}</div>`:''}<div class="small">บันทึกโดย ${e(actor)} · ${e(performed)}</div></div>`;
+}
+async function loadStudentStatusHistory(more = false){
+  const row = state.studentEditStatusRow;
+  if(!row || state.studentStatusHistoryRequest || state.studentStatusSaving || state.studentEditSaving) return;
+  const request = {};
+  state.studentStatusHistoryRequest = request;
+  const offset = more ? state.studentStatusHistoryOffset : 0;
+  if(!more){el('studentStatusHistoryRows').textContent='';el('studentStatusHistorySummary').textContent='';}
+  el('studentStatusHistoryMoreBtn').disabled = true;
+  setStatus('studentStatusHistoryMessage','กำลังโหลดประวัติ...','info');
+  try{
+    const result = await callStudentStatusRpc('admin_get_student_status_history_session',{p_student_id:row.id,p_limit:100,p_offset:offset});
+    if(state.studentStatusHistoryRequest !== request || state.studentEditStatusRow !== row) return;
+    if(String(result.student?.id) !== String(row.id)) throw new Error('ข้อมูลประวัติไม่ตรงกับนักเรียนที่เลือก');
+    const summary = result.summary || {};
+    const rows = Array.isArray(result.history) ? result.history : [];
+    el('studentStatusHistorySummary').textContent = `ลาออก ${summary.resign_count ?? 0} ครั้ง | กลับเข้าเรียน ${summary.reinstate_count ?? 0} ครั้ง | แก้ไขวันที่ ${summary.correction_count ?? 0} ครั้ง | รวม ${summary.total_events ?? 0} รายการ`;
+    el('studentStatusHistoryRows').insertAdjacentHTML('beforeend', rows.map(renderStudentStatusHistoryRow).join(''));
+    state.studentStatusHistoryOffset = offset + rows.length;
+    el('studentStatusHistoryMoreBtn').classList.toggle('hidden', !result.pagination?.has_more || rows.length===0);
+    setStatus('studentStatusHistoryMessage', rows.length ? `แสดง ${state.studentStatusHistoryOffset} จาก ${summary.total_events ?? 0} รายการ` : 'ไม่พบประวัติเพิ่มเติม','info');
+  }catch(err){
+    if(state.studentStatusHistoryRequest === request) setStatus('studentStatusHistoryMessage',err.message || 'โหลดประวัติไม่สำเร็จ','error');
+  }finally{
+    if(state.studentStatusHistoryRequest === request){state.studentStatusHistoryRequest=null;el('studentStatusHistoryMoreBtn').disabled=false;}
+  }
+}
+function toggleStudentStatusHistory(){
+  const panel = el('studentStatusHistoryPanel');
+  const opening = panel.classList.contains('hidden');
+  panel.classList.toggle('hidden',!opening);
+  el('studentEditHistoryBtn').setAttribute('aria-expanded',String(opening));
+  if(opening){state.studentStatusHistoryRequest=null;loadStudentStatusHistory(false);}
+  else state.studentStatusHistoryRequest=null;
+}
 
 // AdminPR STEP 9: เลือกวันลาออกและบันทึกผ่าน Secure RPC
 function getTodayIsoDateLocal(){
@@ -46329,6 +46575,16 @@ el('teacherEditCancelBtn').addEventListener('click', closeTeacherEditModal);
 
 el('studentEditSaveBtn').addEventListener('click', saveStudentEdit);
 el('studentEditCancelBtn').addEventListener('click', closeStudentEditModal);
+el('studentEditReinstateBtn').addEventListener('click', () => openStudentStatusAction('reinstate'));
+el('studentEditCorrectDateBtn').addEventListener('click', () => openStudentStatusAction('correct'));
+el('studentEditHistoryBtn').addEventListener('click', toggleStudentStatusHistory);
+el('studentStatusHistoryMoreBtn').addEventListener('click', () => loadStudentStatusHistory(true));
+el('studentStatusActionCancelBtn').addEventListener('click', closeStudentStatusAction);
+el('studentStatusActionConfirmBtn').addEventListener('click', confirmStudentStatusAction);
+['studentStatusActionDate','studentStatusReturnRoom','studentStatusReturnNo','studentStatusEnableAccount','studentStatusActionReason'].forEach(id => {
+  el(id).addEventListener('input', updateStudentStatusActionPreview);
+  el(id).addEventListener('change', updateStudentStatusActionPreview);
+});
 
 el('confirmEditBtn').addEventListener('click', saveOfferingEdit);
 el('cancelEditBtn').addEventListener('click', () => {
