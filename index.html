@@ -9180,6 +9180,16 @@ body.app-booting #appView{
       <div id="studentResignDetailBox" class="small">-</div>
     </div>
 
+    <div class="field">
+      <label for="studentResignDateInput">วันที่ลาออก *</label>
+      <input id="studentResignDateInput" class="std" type="date" required>
+      <div id="studentResignTermLabel" class="small" style="margin-top:6px;" aria-live="polite">ปีการศึกษา / ภาคเรียน: -</div>
+    </div>
+    <div class="field">
+      <label for="studentResignReasonInput">หมายเหตุ (ไม่บังคับ)</label>
+      <textarea id="studentResignReasonInput" class="std" rows="2" placeholder="ระบุรายละเอียดเพิ่มเติม"></textarea>
+    </div>
+
     <div class="actions">
       <button id="studentResignConfirmBtn" class="btn-danger" type="button">
         ยืนยันลาออก
@@ -36089,38 +36099,54 @@ async function saveStudent(){
     setStatus('studentEditStatus', '', 'info');
   }
 
-    function getTodayIsoDateLocal(){
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 10);
+// AdminPR STEP 9: เลือกวันลาออกและบันทึกผ่าน Secure RPC
+function getTodayIsoDateLocal(){
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Bangkok', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date());
+  const part = type => parts.find(p => p.type === type).value;
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function getStudentStatusAcademicTerm(date){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return null;
+  const [year, month, day] = date.split('-').map(Number);
+  const check = new Date(`${date}T00:00:00Z`);
+  if(!Number.isFinite(check.getTime()) || check.toISOString().slice(0,10) !== date) return null;
+  const beforeMay16 = month < 5 || (month === 5 && day < 16);
+  return { year: year + (beforeMay16 ? 542 : 543), term: !beforeMay16 && month < 11 ? 1 : 2 };
+}
+
+function updateStudentResignDatePreview(){
+  const date = el('studentResignDateInput').value;
+  const period = getStudentStatusAcademicTerm(date);
+  const valid = !!period && date <= getTodayIsoDateLocal();
+  el('studentResignTermLabel').textContent = valid
+    ? `ปีการศึกษา / ภาคเรียน: ${period.year}/${period.term}`
+    : 'กรุณาระบุวันที่ลาออกที่ถูกต้องและไม่เป็นวันในอนาคต';
+  el('studentResignConfirmBtn').disabled = !valid || !!state.studentResignSaving;
+  return valid;
 }
 
 function openStudentResignModal(studentId){
+  if(state.studentResignSaving) return;
   const row = (state.students || []).find(s => String(s.id) === String(studentId));
-
   if(!row){
     showToast('ไม่พบนักเรียน', 'ไม่พบข้อมูลนักเรียนที่ต้องการบันทึกลาออก', 'error');
     return;
   }
-
   const currentStatus = getStudentStatusText(row);
-
   if(currentStatus === 'ลาออก'){
     showToast('ดำเนินการแล้ว', 'นักเรียนคนนี้มีสถานะลาออกอยู่แล้ว', 'warning');
     return;
   }
-
   state.pendingResignStudentId = row.id;
-
-  const resignDate = getTodayIsoDateLocal();
-
-  if(el('studentResignSummary')){
-    el('studentResignSummary').textContent =
-      `${row.sid || '-'} ${row.raw_full_name || '-'}`;
-  }
-
-  if(el('studentResignDetailBox')){
-    el('studentResignDetailBox').innerHTML = `
+  const today = getTodayIsoDateLocal();
+  el('studentResignDateInput').max = today;
+  el('studentResignDateInput').value = today;
+  el('studentResignReasonInput').value = '';
+  el('studentResignSummary').textContent = `${row.sid || '-'} ${row.raw_full_name || '-'}`;
+  el('studentResignDetailBox').innerHTML = `
       <div>รหัสนักเรียน: <strong>${escapeHtml(row.sid || '-')}</strong></div>
       <div>ชื่อ-สกุล: <strong>${escapeHtml(row.raw_full_name || '-')}</strong></div>
       <div>ชั้นปัจจุบัน: <strong>${escapeHtml(row.current_class_level || '-')}</strong></div>
@@ -36128,157 +36154,79 @@ function openStudentResignModal(studentId){
       <div>สถานะนักเรียนเดิม: <strong>${escapeHtml(currentStatus)}</strong></div>
       <div>สถานะนักเรียนใหม่: <strong>ลาออก</strong></div>
       <div>สถานะบัญชีใหม่: <strong>ปิดใช้งาน</strong></div>
-      <div>วันที่ลาออก: <strong>${escapeHtml(resignDate)}</strong></div>
+      <div>เลขที่ใหม่: <strong>0</strong></div>
     `;
-  }
-
-  setStatus('studentResignStatus', 'กรุณาตรวจสอบข้อมูลก่อนยืนยัน', 'info');
-
-  if(el('studentResignModal')){
-    el('studentResignModal').classList.add('show');
-  }
+  updateStudentResignDatePreview();
+  setStatus('studentResignStatus', 'กรุณาเลือกวันที่ลาออกและตรวจสอบข้อมูลก่อนยืนยัน', 'info');
+  el('studentResignModal').classList.add('show');
 }
 
 function closeStudentResignModal(){
+  if(state.studentResignSaving) return;
   state.pendingResignStudentId = null;
-
-  if(el('studentResignModal')){
-    el('studentResignModal').classList.remove('show');
-  }
-
+  el('studentResignModal').classList.remove('show');
   setStatus('studentResignStatus', '', 'info');
 }
 
-async function resignStudentById(studentId){
-
-  const id =
-    String(
-      studentId || ''
-    ).trim();
-
-
-  if(!id){
-
-    throw new Error(
-      'ไม่พบรหัสรายการนักเรียนที่ต้องการบันทึกลาออก'
-    );
-
+async function resignStudentById(studentId, resignedDate, reason = null){
+  const id = String(studentId || '').trim();
+  const token = String(state.adminSessionToken || '').trim();
+  if(!id) throw new Error('ไม่พบรหัสรายการนักเรียนที่ต้องการบันทึกลาออก');
+  if(!token) throw new Error('Session หมดอายุ กรุณาเข้าสู่ระบบใหม่');
+  if(!getStudentStatusAcademicTerm(resignedDate) || resignedDate > getTodayIsoDateLocal()){
+    throw new Error('กรุณาระบุวันที่ลาออกที่ถูกต้องและไม่เป็นวันในอนาคต');
   }
-
-
-  /*
-   * =====================================================
-   * 1) ตรวจ Admin Session Token
-   * =====================================================
-   */
-
-  const token =
-    String(
-      state.adminSessionToken || ''
-    ).trim();
-
-
-  if(!token){
-
-    throw new Error(
-      'Session หมดอายุ กรุณาเข้าสู่ระบบใหม่'
-    );
-
+  const {data, error} = await supabaseClient.rpc('admin_resign_student_with_date_session', {
+    p_token: token,
+    p_student_id: id,
+    p_resigned_date: resignedDate,
+    p_reason: String(reason || '').trim() || null
+  });
+  if(error) throw error;
+  const result = Array.isArray(data) ? data[0] : data;
+  if(!result || result.ok !== true){
+    throw new Error(result?.message || 'บันทึกสถานะลาออกไม่สำเร็จ');
   }
-
-
-  /*
-   * =====================================================
-   * 2) บันทึกลาออกผ่าน Secure Session RPC
-   *
-   * Browser ส่งเพียง:
-   * - Admin Session Token
-   * - Student ID
-   *
-   * Database เป็นผู้กำหนด:
-   * - student_status = ลาออก
-   * - is_active = false
-   * - current_no = 0
-   * - resigned_date
-   * - updated_at
-   * =====================================================
-   */
-
-  const {
-    data,
-    error
-  } = await supabaseClient.rpc(
-    'admin_resign_student_session',
-    {
-
-      p_token:
-        token,
-
-      p_student_id:
-        id
-
-    }
-  );
-
-
-  if(error){
-
-    throw error;
-
-  }
-
-
-  const result =
-    Array.isArray(data)
-      ? data[0]
-      : data;
-
-
-  if(
-    !result ||
-    result.ok !== true
-  ){
-
-    throw new Error(
-      result?.message ||
-      'บันทึกสถานะลาออกไม่สำเร็จ'
-    );
-
-  }
-
-
   return result;
-
 }
 
 async function confirmStudentResign(){
+  if(state.studentResignSaving) return;
+  const studentId = state.pendingResignStudentId;
+  if(!studentId){
+    setStatus('studentResignStatus', 'ไม่พบรายการที่ต้องการบันทึกลาออก', 'error');
+    return;
+  }
+  if(!updateStudentResignDatePreview()){
+    setStatus('studentResignStatus', 'กรุณาระบุวันที่ลาออกให้ถูกต้อง', 'error');
+    return;
+  }
+  const date = el('studentResignDateInput').value;
+  const reason = el('studentResignReasonInput').value;
+  const controls = ['studentResignConfirmBtn','studentResignCancelBtn','studentResignDateInput','studentResignReasonInput'];
+  state.studentResignSaving = true;
+  controls.forEach(id => { el(id).disabled = true; });
+  setStatus('studentResignStatus', 'กำลังบันทึกสถานะลาออก...', 'info');
+  let result;
   try{
-    const studentId = state.pendingResignStudentId;
-
-    if(!studentId){
-      setStatus('studentResignStatus', 'ไม่พบรายการที่ต้องการบันทึกลาออก', 'error');
-      return;
-    }
-
-    setStatus('studentResignStatus', 'กำลังบันทึกสถานะลาออก...', 'info');
-
-    await resignStudentById(studentId);
-
-    closeStudentResignModal();
-
-    state.selectedStudentIds = (state.selectedStudentIds || [])
-      .filter(id => String(id) !== String(studentId));
-
-    await loadStudents();
-
-    showToast(
-      'บันทึกสำเร็จ',
-      'เปลี่ยนสถานะนักเรียนเป็นลาออก และปิดใช้งานบัญชีแล้ว',
-      'success'
-    );
+    result = await resignStudentById(studentId, date, reason);
   }catch(err){
     setStatus('studentResignStatus', err.message || 'บันทึกสถานะลาออกไม่สำเร็จ', 'error');
     showToast('บันทึกไม่สำเร็จ', err.message || 'เกิดข้อผิดพลาด', 'error');
+    return;
+  }finally{
+    state.studentResignSaving = false;
+    controls.forEach(id => { el(id).disabled = false; });
+    updateStudentResignDatePreview();
+  }
+  closeStudentResignModal();
+  state.selectedStudentIds = (state.selectedStudentIds || []).filter(id => String(id) !== String(studentId));
+  // RPC ยืนยันว่าบันทึกแล้ว แม้การโหลดตารางซ้ำอาจล้มเหลว
+  try{
+    await loadStudents();
+    showToast('บันทึกสำเร็จ', `เปลี่ยนสถานะเป็นลาออก วันที่ ${result.resigned_date || date} และปิดบัญชีแล้ว`, 'success');
+  }catch(err){
+    showToast('บันทึกสำเร็จ แต่โหลดรายการไม่สำเร็จ', 'ข้อมูลถูกบันทึกแล้ว กรุณาโหลดรายการนักเรียนใหม่ ไม่ต้องกดลาออกซ้ำ', 'warning');
   }
 }
 
@@ -46394,6 +46342,8 @@ el('cancelEditBtn').addEventListener('click', () => {
 
     el('studentResignCancelBtn').addEventListener('click', closeStudentResignModal);
     el('studentResignConfirmBtn').addEventListener('click', confirmStudentResign);
+    el('studentResignDateInput').addEventListener('input', updateStudentResignDatePreview);
+    el('studentResignDateInput').addEventListener('change', updateStudentResignDatePreview);
 
 el('studentRenumberRoomBtn')
   .addEventListener(
