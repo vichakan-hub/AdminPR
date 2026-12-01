@@ -8296,7 +8296,7 @@ body.app-booting #appView{
         <section id="studentSubImportPage" class="hidden">
           <div class="student-summary-box">
             <div style="font-size:18px;font-weight:700;margin-bottom:4px;">นำเข้ารายชื่อนักเรียนจากไฟล์</div>
-            <div class="small">เพิ่มปุ่มดาวน์โหลด template และกำหนดปีการศึกษาแรกเข้าก่อนนำเข้า โดยการบันทึกจะใช้ RPC ใน Supabase เพื่อ hash รหัสผ่านด้วย md5()</div>
+            <div class="small">กำหนดปีการศึกษาและระดับแรกเข้าก่อนเลือกไฟล์ ระบบตรวจสอบสถานภาพล่าสุดและบันทึกผ่าน Secure RPC หากมีนักเรียนลาออกต้องดำเนินการกลับเข้าเรียนก่อนนำเข้า</div>
           </div>
 
           <div class="student-import-top-row">
@@ -10383,9 +10383,18 @@ async function hashAndUpsertStudent({
 }
 
   async function bulkHashAndUpsertStudents(rows){
-    const { data, error } = await supabaseClient.rpc('bulk_upsert_students_with_password', { p_rows: rows });
+    const token = String(state.adminSessionToken || '').trim();
+    if(!token) throw new Error('Session หมดอายุ กรุณาเข้าสู่ระบบใหม่');
+    const { data, error } = await supabaseClient.rpc(
+      'admin_bulk_upsert_students_with_password_session',
+      { p_token: token, p_rows: rows }
+    );
     if(error) throw error;
-    return data;
+    const result = Array.isArray(data) ? data[0] : data;
+    if(result?.ok !== true || result?.success !== true || result.count !== rows.length){
+      throw new Error('ไม่ได้รับผลยืนยันการนำเข้าที่ครบถ้วน กรุณาตรวจสอบข้อมูลก่อนบันทึกซ้ำ');
+    }
+    return result;
   }
 
 async function hashAndUpsertTeacher({
@@ -34823,15 +34832,26 @@ function enrichRowsWithStudentMaster(
 
 }
 
-async function fetchStudentsPage(from, to){
-  const { data, error } = await supabaseClient
-    .from('students')
-    .select('id, sid, raw_full_name, current_room, current_no, entry_academic_year, entry_level, student_status, resigned_date, is_active, last_login_at, created_at, updated_at')
-    .order('sid', { ascending:true })
-    .range(from, to);
-
+async function fetchStudentsPage(from, to, includeBirthDate = false){
+  const token = String(state.adminSessionToken || '').trim();
+  if(!token) throw new Error('Session หมดอายุ กรุณาเข้าสู่ระบบใหม่');
+  const limit = to - from + 1;
+  if(!Number.isInteger(from) || from < 0 || !Number.isInteger(limit) || limit < 1 || limit > 1000){
+    throw new Error('ช่วงข้อมูลนักเรียนไม่ถูกต้อง');
+  }
+  const { data, error } = await supabaseClient.rpc(
+    'admin_get_students_page_session',
+    { p_token: token, p_limit: limit, p_offset: from,
+      p_include_birth_date: includeBirthDate === true }
+  );
   if(error) throw error;
-  return data || [];
+  const result = Array.isArray(data) ? data[0] : data;
+  if(result?.ok !== true || !Array.isArray(result.rows) ||
+     result.returned_count !== result.rows.length || result.rows.length > limit ||
+     result.offset !== from || result.limit !== limit){
+    throw new Error('ข้อมูลรายชื่อนักเรียนที่ได้รับไม่ถูกต้อง');
+  }
+  return result.rows;
 }
 
     /* =========================================================
@@ -44342,28 +44362,14 @@ async function loadStudentImportExistingMap(){
   const rows = [];
   const pageSize = 1000;
   let from = 0;
-
   while(true){
-    const { data, error } = await supabaseClient
-      .from('students')
-      .select('id, sid, raw_full_name, current_room, current_no, entry_academic_year, entry_level, birth_date, student_status, is_active, resigned_date')
-      .range(from, from + pageSize - 1);
-
-    if(error) throw error;
-
-    rows.push(...(data || []));
-
-    if(!data || data.length < pageSize) break;
+    const batch = await fetchStudentsPage(from, from + pageSize - 1, true);
+    rows.push(...batch);
+    if(batch.length < pageSize) break;
     from += pageSize;
   }
-
-  state.studentImportExistingMap = new Map(
-    rows
-      .filter(s => normalizeStudentSid(s.sid))
-      .map(s => [normalizeStudentSid(s.sid), s])
-  );
-
-  return state.studentImportExistingMap;
+  return new Map(rows.filter(s => normalizeStudentSid(s.sid))
+    .map(s => [normalizeStudentSid(s.sid), s]));
 }
 
 function isImportingM4(){
@@ -44418,7 +44424,7 @@ function shouldPromoteOldM3ToM4(existingStudent, importEntryYear, importEntryLev
   return oldClassForPromotion === 'ม.3';
 }
 
-function validateStudentImportRows(rawRows){
+function validateStudentImportRows(rawRows, freshExistingMap){
   const seen = new Set();
 
   const entryYear = safeNumber(
@@ -44430,7 +44436,7 @@ function validateStudentImportRows(rawRows){
     el('studentImportEntryLevelSelect')?.value || 'ม.1'
   ).trim();
 
-  const existingMap = state.studentImportExistingMap || new Map(
+  const existingMap = freshExistingMap || new Map(
     (state.students || [])
       .filter(s => normalizeStudentSid(s.sid))
       .map(s => [normalizeStudentSid(s.sid), s])
@@ -44515,8 +44521,8 @@ const willPromoteOldM3ToM4 = shouldPromoteOldM3ToM4(existing, entryYear, entryLe
       warnings.push('ห้องไม่อยู่ในช่วง 1-8 กรุณาตรวจสอบ');
     }
 
-    if(!current_no){
-      errors.push('ไม่มีเลขที่');
+    if(!Number.isInteger(current_no) || current_no < 1){
+      errors.push('เลขที่ต้องเป็นจำนวนเต็มมากกว่า 0');
     }
 
     if(!entryYear){
@@ -44557,9 +44563,6 @@ if(isNewStudent){
     warnings.push('มีรหัสผ่านในไฟล์: จะอัปเดตรหัสผ่านใหม่');
   }
 
-  if(String(existing?.student_status || '').trim() === 'ลาออก'){
-    warnings.push('นักเรียนเดิมมีสถานะลาออก: เมื่อนำเข้า ม.4 จะเปิดใช้งานใหม่');
-  }
 }else{
   statusMessages.push('พบในระบบแล้ว: จะอัปเดตข้อมูลเดิม');
 
@@ -44570,6 +44573,12 @@ if(isNewStudent){
   }
 }
 
+    if(existing && String(existing.student_status || '').trim() !== 'เรียนอยู่'){
+      errors.push('นักเรียนไม่ได้มีสถานะเรียนอยู่ กรุณากลับเข้าเรียนก่อนนำเข้า');
+    }
+    if(existing && existing.is_active !== true){
+      warnings.push('บัญชีเดิมปิดใช้งาน: ระบบจะรักษาสถานะบัญชีเดิม');
+    }
     return {
       row_no: index + 1,
       sid,
@@ -44582,7 +44591,7 @@ if(isNewStudent){
       entry_level: entryLevel,
       current_room,
       current_no,
-      is_active: true,
+      is_active: isNewStudent || existing.is_active === true,
       existing_id: existing?.id || null,
       is_new_student: isNewStudent,
       existing_class_level: willPromoteOldM3ToM4
@@ -44701,6 +44710,7 @@ if(errorCount){
 }
 
 function clearStudentImportPreview(){
+  state.studentImportReadVersion = (state.studentImportReadVersion || 0) + 1;
   state.studentImportRows = [];
   state.studentImportMeta = null;
 
@@ -44716,6 +44726,8 @@ function clearStudentImportPreview(){
 }
 
 function handleStudentImportFileChange(event){
+  if(state.studentImportSaving) return;
+  const version = state.studentImportReadVersion = (state.studentImportReadVersion || 0) + 1;
   const file = event?.target?.files?.[0];
 
   if(!file){
@@ -44723,11 +44735,14 @@ function handleStudentImportFileChange(event){
     return;
   }
 
-  setStatus('studentImportStatus', 'กำลังอ่านไฟล์...', 'info');
+  state.studentImportRows = [];
+  state.studentImportMeta = null;
+  renderStudentImportPreview();
+  setStatus('studentImportStatus', 'กำลังอ่านไฟล์และตรวจสอบข้อมูลนักเรียนล่าสุด...', 'info');
 
   const reader = new FileReader();
 
-  reader.onload = (e) => {
+  reader.onload = async (e) => {
     try{
       const data = new Uint8Array(e.target.result);
       const wb = XLSX.read(data, { type:'array' });
@@ -44743,7 +44758,10 @@ function handleStudentImportFileChange(event){
         Object.values(row).some(v => String(v ?? '').trim() !== '')
       );
 
-      state.studentImportRows = validateStudentImportRows(cleanedRows);
+      if(version !== state.studentImportReadVersion) return;
+      const existingMap = await loadStudentImportExistingMap();
+      if(version !== state.studentImportReadVersion) return;
+      state.studentImportRows = validateStudentImportRows(cleanedRows, existingMap);
       state.studentImportMeta = {
         file_name: file.name,
         sheet_name: sheetName,
@@ -44756,6 +44774,7 @@ function handleStudentImportFileChange(event){
 
       renderStudentImportPreview();
     }catch(err){
+      if(version !== state.studentImportReadVersion) return;
       state.studentImportRows = [];
       state.studentImportMeta = null;
 
@@ -44768,6 +44787,7 @@ function handleStudentImportFileChange(event){
   };
 
   reader.onerror = () => {
+    if(version !== state.studentImportReadVersion) return;
     setStatus('studentImportStatus', 'อ่านไฟล์ไม่สำเร็จ', 'error');
     showToast('อ่านไฟล์ไม่สำเร็จ', 'ไม่สามารถอ่านไฟล์ที่เลือกได้', 'error');
   };
@@ -44776,6 +44796,13 @@ function handleStudentImportFileChange(event){
 }
 
 async function saveStudentImportRows(){
+  if(state.studentImportSaving) return;
+  let committed = false;
+  let savedCount = 0;
+  const controls = ['studentImportFileInput', 'studentChooseFileBtn', 'studentClearImportBtn',
+    'studentImportEntryYearSelect', 'studentImportEntryLevelSelect'];
+  const priorDisabled = controls.map(id => el(id)?.disabled);
+  state.studentImportSaving = true;
   try{
     const rows = state.studentImportRows || [];
 
@@ -44828,31 +44855,15 @@ setStatus(
       el('studentImportSaveBtn').disabled = true;
     }
 
-    await bulkHashAndUpsertStudents(payloadRows);
-
-    const importedSids = payloadRows
-  .map(r => normalizeStudentSid(r.sid))
-  .filter(Boolean);
-
-if(importedSids.length){
-  const { error: statusUpdateError } = await supabaseClient
-    .from('students')
-    .update({
-      student_status: 'เรียนอยู่',
-      resigned_date: null,
-      is_active: true,
-      updated_at: new Date().toISOString()
-    })
-    .in('sid', importedSids);
-
-  if(statusUpdateError) throw statusUpdateError;
-}
+    controls.forEach(id => { if(el(id)) el(id).disabled = true; });
+    const result = await bulkHashAndUpsertStudents(payloadRows);
+    committed = true;
+    savedCount = result.count;
+    clearStudentImportPreview();
 
     await loadStudents();
     await loadOfferings();
     await loadReportingRows();
-
-    clearStudentImportPreview();
 
     setStatus(
       'studentImportStatus',
@@ -44866,12 +44877,21 @@ if(importedSids.length){
       'success'
     );
   }catch(err){
-    if(el('studentImportSaveBtn')){
-      el('studentImportSaveBtn').disabled = false;
+    if(committed){
+      const message = `บันทึกสำเร็จ ${savedCount} รายการ แต่โหลดข้อมูลใหม่ไม่สำเร็จ กรุณารีเฟรชหน้าเว็บ ไม่ต้องนำเข้าซ้ำ`;
+      setStatus('studentImportStatus', message, 'warning');
+      showToast('นำเข้าสำเร็จ แต่โหลดข้อมูลใหม่ไม่สำเร็จ', message, 'warning');
+    }else{
+      setStatus('studentImportStatus', err.message || 'บันทึกข้อมูลจากไฟล์ไม่สำเร็จ', 'error');
+      showToast('ยังไม่ได้รับผลยืนยันการนำเข้า', err.message || 'กรุณาตรวจสอบข้อมูลก่อนลองใหม่', 'error');
     }
-
-    setStatus('studentImportStatus', err.message || 'บันทึกข้อมูลจากไฟล์ไม่สำเร็จ', 'error');
-    showToast('นำเข้าไม่สำเร็จ', err.message || 'เกิดข้อผิดพลาด', 'error');
+  }finally{
+    state.studentImportSaving = false;
+    controls.forEach((id,i) => { if(el(id)) el(id).disabled = !!priorDisabled[i]; });
+    if(el('studentImportSaveBtn')){
+      const remaining = state.studentImportRows || [];
+      el('studentImportSaveBtn').disabled = !remaining.length || remaining.some(r => r.errors.length);
+    }
   }
 }
 
@@ -44898,6 +44918,13 @@ safeBind('studentChooseFileBtn', 'click', () => {
 safeBind('studentImportFileInput', 'change', handleStudentImportFileChange);
 safeBind('studentClearImportBtn', 'click', clearStudentImportPreview);
 safeBind('studentImportSaveBtn', 'click', saveStudentImportRows);
+['studentImportEntryYearSelect', 'studentImportEntryLevelSelect'].forEach(id => {
+  safeBind(id, 'change', () => {
+    if(state.studentImportSaving) return;
+    clearStudentImportPreview();
+    setStatus('studentImportStatus', 'เปลี่ยนปีหรือระดับแรกเข้าแล้ว กรุณาเลือกไฟล์ใหม่', 'info');
+  });
+});
 
   safeBind('teacherChooseFileBtn', 'click', () => {
     const input = el('teacherImportFileInput');
